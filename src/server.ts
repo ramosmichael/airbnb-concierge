@@ -22,5 +22,8 @@ app.use(mcp);
 app.use(admin);
 
 const port = Number(process.env.PORT || 3000);
+if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
+  console.warn("ANTHROPIC_API_KEY is not set: the concierge cannot answer guests until it is.");
+}
 startCalendarSync();
 app.listen(port, () => console.log(`Concierge running on http://localhost:${port} (admin at /admin)`));
