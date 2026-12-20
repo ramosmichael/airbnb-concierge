@@ -4,6 +4,7 @@ import cookieParser from "cookie-parser";
 import { guest } from "./guest.ts";
 import { admin } from "./admin.ts";
 import { mcp } from "./mcp.ts";
+import { startCalendarSync } from "./ical.ts";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -21,4 +22,5 @@ app.use(mcp);
 app.use(admin);
 
 const port = Number(process.env.PORT || 3000);
+startCalendarSync();
 app.listen(port, () => console.log(`Concierge running on http://localhost:${port} (admin at /admin)`));

@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 `);
 
+// Add columns introduced after the first release (SQLite has no ADD COLUMN IF NOT EXISTS).
+function addColumn(table: string, column: string, ddl: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+addColumn("properties", "ical_url", "TEXT NOT NULL DEFAULT ''");
+addColumn("properties", "ical_synced_at", "TEXT");
+addColumn("properties", "ical_status", "TEXT NOT NULL DEFAULT ''");
+addColumn("stays", "external_uid", "TEXT");
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS stays_external_uid ON stays (property_id, external_uid) WHERE external_uid IS NOT NULL");
+
 export type Property = {
   id: number;
   slug: string;
@@ -80,6 +91,9 @@ export type Property = {
   checkout_time: string;
   public_info: string;
   private_info: string;
+  ical_url: string;
+  ical_synced_at: string | null;
+  ical_status: string;
 };
 
 export type Stay = {
@@ -90,13 +104,14 @@ export type Stay = {
   check_in: string;
   check_out: string;
   revoked: number;
+  external_uid: string | null;
 };
 
 export type Manual = { id: number; property_id: number; title: string; media_type: string };
 
 export const PROPERTY_FIELDS = [
   "slug", "name", "address", "city", "region", "country", "timezone", "host_name", "host_phone",
-  "checkin_time", "checkout_time", "public_info", "private_info",
+  "checkin_time", "checkout_time", "public_info", "private_info", "ical_url",
 ] as const;
 
 export function getProperty(id: number): Property | undefined {

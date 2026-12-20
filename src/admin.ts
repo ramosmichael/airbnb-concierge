@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import {
   db, getProperty, listProperties, saveProperty, listStays, listManuals, getStay, PROPERTY_FIELDS, type Property,
 } from "./db.ts";
+import { syncProperty } from "./ical.ts";
 import { adminPasswordOk, newStayCode, rateLimited, sign, stayStatus, verify } from "./auth.ts";
 
 export const admin = express.Router();
@@ -97,6 +98,8 @@ ${f("host_phone", "Host phone for alerts", "E.164, e.g. +13105551234")}
 ${f("checkin_time", "Check-in time")}
 ${f("checkout_time", "Checkout time")}
 </div>
+<label>Airbnb calendar link <span class="muted">Optional. In Airbnb, open the listing’s calendar settings and choose Export calendar, then paste the link here. A stay code is created for every booking automatically.</span>
+<input type="url" name="ical_url" value="${esc(p.ical_url)}" placeholder="https://www.airbnb.com/calendar/ical/....ics"></label>
 ${t("public_info", "Public guide", "Anyone who scans can see this: your favorite food spots, coffee, getting around, parking in the area, neighborhood tips.")}
 ${t("private_info", "Private house info", "Only guests with a stay code: Wi-Fi, door and lockbox codes, how the stove/TV/thermostat/washer work, trash day, house rules, checkout steps, what to do if something breaks.", 18)}
 <button>Save</button></form>`;
@@ -158,13 +161,16 @@ ${req.query.saved ? `<p class="ok">Saved.</p>` : ""}
 <a href="/admin/property/${p.id}/conversations">Guest conversations</a></p>
 
 <h2>Stays</h2>
+${p.ical_url ? `<p class="muted">Airbnb calendar: ${p.ical_synced_at ? `last synced ${esc(p.ical_synced_at)} UTC · ${esc(p.ical_status)}` : "not synced yet"}
+<form method="post" action="/admin/property/${p.id}/sync" class="inline-form"><button class="link">Sync now</button></form></p>`
+  : `<p class="muted">Tip: add your Airbnb calendar link under House info to create stay codes automatically.</p>`}
 <form method="post" action="/admin/property/${p.id}/stays" class="inline">
 <label>Guest <input name="guest_label" placeholder="e.g. Sam, 2 adults"></label>
 <label>Check-in <input type="date" name="check_in" required value="${today}"></label>
 <label>Checkout <input type="date" name="check_out" required></label>
 <button>Create stay code</button></form>
 ${stays.length ? `<table><tr><th>Guest</th><th>Dates</th><th>Code</th><th>Status</th><th></th></tr>
-${stays.map((s) => `<tr><td>${esc(s.guest_label)}</td><td>${esc(s.check_in)} → ${esc(s.check_out)}</td><td><code>${esc(s.code)}</code></td>
+${stays.map((s) => `<tr><td>${esc(s.guest_label)}${s.external_uid ? ` <span class="muted">(from calendar)</span>` : ""}</td><td>${esc(s.check_in)} → ${esc(s.check_out)}</td><td><code>${esc(s.code)}</code></td>
 <td>${stayStatus(s, p)}</td><td><a href="/admin/stays/${s.id}">Share</a>${s.revoked ? "" : ` · <form method="post" action="/admin/stays/${s.id}/revoke" class="inline-form"><button class="link">Revoke</button></form>`}</td></tr>`).join("")}</table>` : `<p class="muted">No stays yet.</p>`}
 
 <h2>Appliance manuals</h2>
@@ -182,6 +188,13 @@ ${propertyForm(p, `/admin/property/${p.id}`)}
 });
 
 // --- stays ---
+admin.post("/admin/property/:id/sync", async (req, res) => {
+  const p = getProperty(Number(req.params.id));
+  if (!p) return res.status(404).send("Not found");
+  await syncProperty(p);
+  res.redirect(`/admin/property/${p.id}`);
+});
+
 admin.post("/admin/property/:id/stays", (req, res) => {
   const p = getProperty(Number(req.params.id));
   if (!p) return res.status(404).send("Not found");

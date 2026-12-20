@@ -7,6 +7,7 @@ An AI concierge for short-term rentals. A QR code in the home opens a mobile cha
 - **Guest chat** (`/g/<property>`): no app or account needed. Streams answers from Claude, searches the web for current places, hours, transit and events near the property, and accepts photos.
 - **Two access levels.** Anyone who scans gets the host's public guide and local help. A stay code (or the magic link in the check-in message) unlocks private info: Wi-Fi, how appliances work, manuals, and alerts to the host. Codes work from the day before check-in through checkout day, in the property's time zone, and can be revoked at any time.
 - **Host dashboard** (`/admin`): add properties, write the public guide and private house info, upload appliance manuals (PDF, photo or text), create stay codes, copy a ready-made check-in message, print the QR card, see alerts, and read guest conversations.
+- **Airbnb calendar sync.** Paste the listing's exported calendar link and a stay code is created for every booking, kept in step when dates change, and revoked when a booking is cancelled. Runs every 30 minutes and from a Sync now button.
 - **Host alerts.** When something is broken or unsafe, the concierge raises an alert. Alerts show in the dashboard, and are also texted to the host if Twilio is configured.
 - **MCP endpoint** (`/mcp/<stay code>`): guests who use Claude or ChatGPT can add the concierge as a custom connector. It offers `get_house_guide`, `read_manual` and `report_issue`, and stops working after checkout.
 
@@ -36,7 +37,7 @@ Any host that runs a Node 22 container works. The included `Dockerfile` runs on 
 
 ## Day-to-day use
 
-1. For each booking, open the property in `/admin` and create a stay with the guest's dates.
+1. For each booking, open the property in `/admin`. With the calendar link set, the stay is already there; otherwise create it with the guest's dates.
 2. Paste the generated message into the Airbnb check-in message. It holds the magic link and the code.
 3. Check **Guest conversations** now and then; repeated questions tell you what to add to your house info.
 
@@ -50,6 +51,7 @@ See `.env.example`. Notable ones:
 | `CLAUDE_EFFORT` | `low` | Thinking effort; `low` keeps chat fast and cheap |
 | `ACCESS_DAYS_BEFORE` | `1` | Days before check-in that a code works |
 | `PUBLIC_MESSAGES_PER_HOUR` / `GUEST_MESSAGES_PER_HOUR` | `10` / `60` | Spend caps per visitor and per stay |
+| `ICAL_SYNC_MINUTES` | `30` | How often calendar links are synced; `0` turns it off |
 | `TWILIO_*` | unset | Text alerts to the host's phone |
 
 Requests use server-side refusal fallback (`fallbacks: "default"`), so a request the main model declines is retried on Anthropic's recommended fallback model.
@@ -60,7 +62,7 @@ Requests use server-side refusal fallback (`fallbacks: "default"`), so a request
 npm test
 ```
 
-The end-to-end test runs the real server against a fake Claude API (no key or network needed). It covers admin sign-in, manuals, public vs. unlocked access, magic links, the tool loop (manuals and host alerts), photos, ended and revoked stays, and the MCP endpoint.
+The end-to-end test runs the real server against a fake Claude API (no key or network needed). A second test file covers calendar parsing and sync. The end-to-end test covers admin sign-in, manuals, public vs. unlocked access, magic links, the tool loop (manuals and host alerts), photos, ended and revoked stays, and the MCP endpoint.
 
 ## Notes and limits
 

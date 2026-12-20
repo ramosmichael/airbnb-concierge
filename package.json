@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
-    "test": "node --test test/e2e.test.ts"
+    "test": "node --test test/e2e.test.ts test/ical.test.ts"
   },
   "keywords": [],
   "author": "",
