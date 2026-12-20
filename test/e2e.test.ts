@@ -12,7 +12,7 @@ const PORT = 4998, STUB = 4999;
 const base = `http://localhost:${PORT}`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "concierge-test-"));
 const env = {
-  ...process.env, DATA_DIR: dataDir, PORT: String(PORT), ADMIN_PASSWORD: "pw", SESSION_SECRET: "test-secret",
+  ...process.env, DATA_DIR: dataDir, PORT: String(PORT), ADMIN_PASSWORD: "pw", ALLOW_SIGNUP: "true", ICAL_SYNC_MINUTES: "0", SESSION_SECRET: "test-secret",
   ANTHROPIC_BASE_URL: `http://localhost:${STUB}`, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_AUTH_TOKEN: "",
   NODE_NO_WARNINGS: "1",
 };
@@ -166,4 +166,35 @@ test("MCP endpoint lists and runs tools for an active stay", async () => {
   assert.match(guide.result.content[0].text, /example-password/);
   const manual = await call("tools/call", { name: "read_manual", arguments: { manual_id: 1 } }, 4);
   assert.match(manual.result.content[0].text, /Push and turn/);
+});
+
+test("hosts sign up and only see their own homes", async () => {
+  const signup = await fetch(`${base}/admin/signup`, {
+    method: "POST", redirect: "manual",
+    body: new URLSearchParams({ name: "Pat", email: "pat@example.com", password: "long-enough-pw" }),
+  });
+  assert.equal(signup.headers.get("location"), "/admin");
+  const pat = cookieOf(signup);
+  const dash = await (await fetch(`${base}/admin`, { headers: { Cookie: pat } })).text();
+  assert.doesNotMatch(dash, /Demo Beach Bungalow/);
+  assert.equal((await fetch(`${base}/admin/property/1`, { headers: { Cookie: pat } })).status, 404);
+  assert.equal((await fetch(`${base}/admin/stays/1`, { headers: { Cookie: pat } })).status, 404);
+
+  const create = await fetch(`${base}/admin/property`, {
+    method: "POST", headers: { Cookie: pat }, redirect: "manual",
+    body: new URLSearchParams({ name: "Pat's Cabin", slug: "pats-cabin", timezone: "America/Denver" }),
+  });
+  const loc = create.headers.get("location")!;
+  assert.match(loc, /\/admin\/property\/\d+/);
+  assert.match(await (await fetch(`${base}/admin`, { headers: { Cookie: pat } })).text(), /Pat&#39;s Cabin/);
+  // The site owner sees every home.
+  assert.match(await (await fetch(`${base}/admin`, { headers: { Cookie: adminCookie } })).text(), /Pat&#39;s Cabin/);
+
+  // Same email can't sign up twice; email login works; wrong password fails.
+  const dup = await fetch(`${base}/admin/signup`, { method: "POST", redirect: "manual", body: new URLSearchParams({ name: "X", email: "PAT@example.com", password: "long-enough-pw" }) });
+  assert.match(dup.headers.get("location")!, /already/);
+  const login = await fetch(`${base}/admin/login`, { method: "POST", redirect: "manual", body: new URLSearchParams({ email: "pat@example.com", password: "long-enough-pw" }) });
+  assert.equal(login.headers.get("location"), "/admin");
+  const bad = await fetch(`${base}/admin/login`, { method: "POST", redirect: "manual", body: new URLSearchParams({ email: "pat@example.com", password: "wrong-password" }) });
+  assert.equal(bad.headers.get("location"), "/admin/login?err=1");
 });

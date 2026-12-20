@@ -27,6 +27,14 @@ CREATE TABLE IF NOT EXISTS properties (
   private_info TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS hosts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '',
+  is_owner INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS stays (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
@@ -74,6 +82,7 @@ addColumn("properties", "ical_url", "TEXT NOT NULL DEFAULT ''");
 addColumn("properties", "ical_synced_at", "TEXT");
 addColumn("properties", "ical_status", "TEXT NOT NULL DEFAULT ''");
 addColumn("stays", "external_uid", "TEXT");
+addColumn("properties", "host_id", "INTEGER REFERENCES hosts(id) ON DELETE SET NULL");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS stays_external_uid ON stays (property_id, external_uid) WHERE external_uid IS NOT NULL");
 
 export type Property = {
@@ -94,7 +103,10 @@ export type Property = {
   ical_url: string;
   ical_synced_at: string | null;
   ical_status: string;
+  host_id: number | null;
 };
+
+export type Host = { id: number; email: string; name: string; password_hash: string; is_owner: number };
 
 export type Stay = {
   id: number;
@@ -123,16 +135,45 @@ export function getPropertyBySlug(slug: string): Property | undefined {
 export function listProperties(): Property[] {
   return db.prepare("SELECT * FROM properties ORDER BY name").all() as Property[];
 }
-export function saveProperty(fields: Record<string, string>, id?: number): number {
+export function getHost(id: number): Host | undefined {
+  return db.prepare("SELECT * FROM hosts WHERE id = ?").get(id) as Host | undefined;
+}
+export function getHostByEmail(email: string): Host | undefined {
+  return db.prepare("SELECT * FROM hosts WHERE email = ?").get(email.trim()) as Host | undefined;
+}
+export function createHost(email: string, name: string, passwordHash: string, isOwner = false): number {
+  const r = db.prepare("INSERT INTO hosts (email, name, password_hash, is_owner) VALUES (?, ?, ?, ?)")
+    .run(email.trim(), name.trim(), passwordHash, isOwner ? 1 : 0);
+  return Number(r.lastInsertRowid);
+}
+/** The site owner: signs in with ADMIN_PASSWORD, sees every property. Created on first use. */
+export function ownerHost(): Host {
+  let h = getHostByEmail("owner");
+  if (!h) {
+    createHost("owner", "Owner", "", true);
+    h = getHostByEmail("owner")!;
+  }
+  return h;
+}
+/** Properties a host may manage. The owner sees all, including ones made before host accounts existed. */
+export function listPropertiesFor(host: Host): Property[] {
+  if (host.is_owner) return listProperties();
+  return db.prepare("SELECT * FROM properties WHERE host_id = ? ORDER BY name").all(host.id) as Property[];
+}
+export function canManage(host: Host, property: Property): boolean {
+  return !!host.is_owner || property.host_id === host.id;
+}
+
+export function saveProperty(fields: Record<string, string>, id?: number, hostId?: number): number {
   const values = PROPERTY_FIELDS.map((f) => (fields[f] ?? "").toString());
   if (id) {
     const sets = PROPERTY_FIELDS.map((f) => `${f} = ?`).join(", ");
     db.prepare(`UPDATE properties SET ${sets} WHERE id = ?`).run(...values, id);
     return id;
   }
-  const cols = PROPERTY_FIELDS.join(", ");
-  const qs = PROPERTY_FIELDS.map(() => "?").join(", ");
-  const r = db.prepare(`INSERT INTO properties (${cols}) VALUES (${qs})`).run(...values);
+  const cols = [...PROPERTY_FIELDS, "host_id"].join(", ");
+  const qs = [...PROPERTY_FIELDS, "host_id"].map(() => "?").join(", ");
+  const r = db.prepare(`INSERT INTO properties (${cols}) VALUES (${qs})`).run(...values, hostId ?? null);
   return Number(r.lastInsertRowid);
 }
 

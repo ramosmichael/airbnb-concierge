@@ -6,6 +6,7 @@ An AI concierge for short-term rentals. A QR code in the home opens a mobile cha
 
 - **Guest chat** (`/g/<property>`): no app or account needed. Streams answers from Claude, searches the web for current places, hours, transit and events near the property, and accepts photos.
 - **Two access levels.** Anyone who scans gets the host's public guide and local help. A stay code (or the magic link in the check-in message) unlocks private info: Wi-Fi, how appliances work, manuals, and alerts to the host. Codes work from the day before check-in through checkout day, in the property's time zone, and can be revoked at any time.
+- **Host accounts.** Other hosts can sign up (when `ALLOW_SIGNUP=true`) and manage only their own homes. The site owner signs in with `ADMIN_PASSWORD` (leave the email blank) and sees every home.
 - **Host dashboard** (`/admin`): add properties, write the public guide and private house info, upload appliance manuals (PDF, photo or text), create stay codes, copy a ready-made check-in message, print the QR card, see alerts, and read guest conversations.
 - **Airbnb calendar sync.** Paste the listing's exported calendar link and a stay code is created for every booking, kept in step when dates change, and revoked when a booking is cancelled. Runs every 30 minutes and from a Sync now button.
 - **Host alerts.** When something is broken or unsafe, the concierge raises an alert. Alerts show in the dashboard, and are also texted to the host if Twilio is configured.
@@ -22,7 +23,7 @@ node --env-file=.env scripts/seed.ts   # optional: demo property + a stay code f
 node --env-file=.env src/server.ts
 ```
 
-Open http://localhost:3000/admin and sign in with `ADMIN_PASSWORD`.
+Open http://localhost:3000/admin and sign in with `ADMIN_PASSWORD` (leave the email blank).
 
 Claude API credentials: create an API key at platform.claude.com and set `ANTHROPIC_API_KEY`.
 
@@ -51,6 +52,7 @@ See `.env.example`. Notable ones:
 | `CLAUDE_EFFORT` | `low` | Thinking effort; `low` keeps chat fast and cheap |
 | `ACCESS_DAYS_BEFORE` | `1` | Days before check-in that a code works |
 | `PUBLIC_MESSAGES_PER_HOUR` / `GUEST_MESSAGES_PER_HOUR` | `10` / `60` | Spend caps per visitor and per stay |
+| `ALLOW_SIGNUP` | unset | `true` lets new hosts create accounts at `/admin/signup` |
 | `ICAL_SYNC_MINUTES` | `30` | How often calendar links are synced; `0` turns it off |
 | `TWILIO_*` | unset | Text alerts to the host's phone |
 

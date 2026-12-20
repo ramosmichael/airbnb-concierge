@@ -3,10 +3,11 @@ import express, { type Request, type Response, type NextFunction } from "express
 import multer from "multer";
 import QRCode from "qrcode";
 import {
-  db, getProperty, listProperties, saveProperty, listStays, listManuals, getStay, PROPERTY_FIELDS, type Property,
+  db, getProperty, saveProperty, listStays, listManuals, getStay, PROPERTY_FIELDS, type Property, type Host,
+  getHost, getHostByEmail, createHost, ownerHost, listPropertiesFor, canManage,
 } from "./db.ts";
 import { syncProperty } from "./ical.ts";
-import { adminPasswordOk, newStayCode, rateLimited, sign, stayStatus, verify } from "./auth.ts";
+import { adminPasswordOk, checkPassword, hashPassword, newStayCode, rateLimited, sign, stayStatus, verify } from "./auth.ts";
 
 export const admin = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -26,26 +27,83 @@ function page(title: string, body: string): string {
 <main>${body}</main></body></html>`;
 }
 
-// --- auth ---
+// --- auth: hosts sign in with email + password; the site owner can also sign in with ADMIN_PASSWORD ---
 const ADMIN_COOKIE = "admin";
+const signupOpen = () => process.env.ALLOW_SIGNUP === "true";
+
+function setSession(res: Response, hostId: number) {
+  const days = 30;
+  res.cookie(ADMIN_COOKIE, sign({ hostId, exp: Math.floor(Date.now() / 1000) + days * 86400 }), {
+    httpOnly: true, sameSite: "strict", secure: (process.env.PUBLIC_URL || "").startsWith("https://"), maxAge: days * 86400_000, path: "/admin",
+  });
+}
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  if (verify<{ admin: boolean }>(req.cookies?.[ADMIN_COOKIE])?.admin) return next();
-  res.redirect("/admin/login");
+  const hostId = verify<{ hostId: number }>(req.cookies?.[ADMIN_COOKIE])?.hostId;
+  const host = hostId ? getHost(hostId) : undefined;
+  if (!host) return res.redirect("/admin/login");
+  res.locals.host = host;
+  next();
+}
+const hostOf = (res: Response) => res.locals.host as Host;
+
+/** Load a property the signed-in host may manage, or send 404. */
+function own(res: Response, id: number): Property | null {
+  const p = getProperty(id);
+  if (!p || !canManage(hostOf(res), p)) {
+    res.status(404).send(page("Not found", "<p>Not found.</p>"));
+    return null;
+  }
+  return p;
+}
+
+function authPage(title: string, body: string) {
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/admin.css"><title>${esc(title)}</title></head>
+<body><main class="narrow"><h1>${esc(title)}</h1>${body}</main></body></html>`;
 }
 
 admin.get("/admin/login", (req, res) => {
-  const err = req.query.err ? `<p class="error">Wrong password.</p>` : "";
-  const noPw = process.env.ADMIN_PASSWORD ? "" : `<p class="error">Set ADMIN_PASSWORD in the environment to enable sign-in.</p>`;
-  res.send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/admin.css"><title>Sign in</title></head>
-<body><main class="narrow"><h1>Concierge admin</h1>${noPw}${err}
-<form method="post" action="/admin/login"><label>Password<input type="password" name="password" autofocus required></label><button>Sign in</button></form></main></body></html>`);
+  const err = req.query.err ? `<p class="error">Wrong email or password.</p>` : "";
+  res.send(authPage("Concierge sign in", `${err}
+<form method="post" action="/admin/login">
+<label>Email <span class="muted">leave blank to use the owner password</span><input type="email" name="email" autocomplete="username"></label>
+<label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+<button>Sign in</button></form>
+${signupOpen() ? `<p>New host? <a href="/admin/signup">Create an account</a></p>` : ""}`));
 });
 admin.post("/admin/login", (req, res) => {
-  if (rateLimited(`login:${req.ip}`, 10) || !adminPasswordOk(String(req.body?.password || ""))) return res.redirect("/admin/login?err=1");
-  const days = 30;
-  res.cookie(ADMIN_COOKIE, sign({ admin: true, exp: Math.floor(Date.now() / 1000) + days * 86400 }), {
-    httpOnly: true, sameSite: "strict", secure: (process.env.PUBLIC_URL || "").startsWith("https://"), maxAge: days * 86400_000, path: "/admin",
-  });
+  if (rateLimited(`login:${req.ip}`, 10)) return res.redirect("/admin/login?err=1");
+  const email = String(req.body?.email || "").trim();
+  const password = String(req.body?.password || "");
+  if (!email) {
+    if (!adminPasswordOk(password)) return res.redirect("/admin/login?err=1");
+    setSession(res, ownerHost().id);
+    return res.redirect("/admin");
+  }
+  const host = getHostByEmail(email);
+  if (!host || !checkPassword(password, host.password_hash)) return res.redirect("/admin/login?err=1");
+  setSession(res, host.id);
+  res.redirect("/admin");
+});
+admin.get("/admin/signup", (req, res) => {
+  if (!signupOpen()) return res.status(404).send(authPage("Sign-up is closed", "<p>Ask the site owner for an account.</p>"));
+  const err = req.query.err ? `<p class="error">${esc(req.query.err)}</p>` : "";
+  res.send(authPage("Create a host account", `${err}
+<form method="post" action="/admin/signup">
+<label>Your name<input name="name" required></label>
+<label>Email<input type="email" name="email" autocomplete="username" required></label>
+<label>Password <span class="muted">at least 10 characters</span><input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+<button>Create account</button></form><p><a href="/admin/login">Already have an account?</a></p>`));
+});
+admin.post("/admin/signup", (req, res) => {
+  if (!signupOpen()) return res.status(404).send("Not found");
+  if (rateLimited(`signup:${req.ip}`, 5)) return res.redirect("/admin/signup?err=" + encodeURIComponent("Too many sign-ups. Try again later."));
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const name = String(req.body?.name || "").trim().slice(0, 80);
+  const password = String(req.body?.password || "");
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email === "owner") return res.redirect("/admin/signup?err=" + encodeURIComponent("Please enter a valid email."));
+  if (password.length < 10) return res.redirect("/admin/signup?err=" + encodeURIComponent("Password must be at least 10 characters."));
+  if (getHostByEmail(email)) return res.redirect("/admin/signup?err=" + encodeURIComponent("That email already has an account. Sign in instead."));
+  setSession(res, createHost(email, name, hashPassword(password)));
   res.redirect("/admin");
 });
 admin.post("/admin/logout", (_req, res) => {
@@ -57,12 +115,16 @@ admin.use("/admin", requireAdmin);
 
 // --- dashboard ---
 admin.get("/admin", (_req, res) => {
-  const props = listProperties();
-  const alerts = db
-    .prepare(`SELECT a.*, p.name AS property_name, s.guest_label FROM alerts a JOIN properties p ON p.id = a.property_id
-              LEFT JOIN stays s ON s.id = a.stay_id WHERE a.resolved = 0 ORDER BY a.id DESC LIMIT 50`)
-    .all() as Array<Record<string, unknown>>;
+  const host = hostOf(res);
+  const props = listPropertiesFor(host);
+  const ids = props.map((p) => p.id);
+  const alerts = ids.length
+    ? (db.prepare(`SELECT a.*, p.name AS property_name, s.guest_label FROM alerts a JOIN properties p ON p.id = a.property_id
+              LEFT JOIN stays s ON s.id = a.stay_id WHERE a.resolved = 0 AND a.property_id IN (${ids.map(() => "?").join(",")})
+              ORDER BY a.id DESC LIMIT 50`).all(...ids) as Array<Record<string, unknown>>)
+    : [];
   res.send(page("Dashboard", `
+<p class="muted">Signed in as ${esc(host.is_owner ? "site owner" : host.email)}</p>
 <h1>Properties</h1>
 ${props.length ? `<ul class="cards">${props.map((p) => `<li><a href="/admin/property/${p.id}"><strong>${esc(p.name)}</strong><br><span class="muted">${esc(p.address)}</span></a></li>`).join("")}</ul>` : `<p>No properties yet.</p>`}
 <p><a class="button" href="/admin/property/new">Add a property</a></p>
@@ -74,6 +136,8 @@ ${alerts.map((a) => `<tr class="u-${esc(a.urgency)}"><td>${esc(a.created_at)}</t
 });
 
 admin.post("/admin/alerts/:id/resolve", (req, res) => {
+  const a = db.prepare("SELECT property_id FROM alerts WHERE id = ?").get(Number(req.params.id)) as { property_id: number } | undefined;
+  if (!a || !own(res, a.property_id)) return;
   db.prepare("UPDATE alerts SET resolved = 1 WHERE id = ?").run(Number(req.params.id));
   res.redirect("/admin");
 });
@@ -128,7 +192,7 @@ function readPropertyForm(req: Request): Record<string, string> {
 
 admin.post("/admin/property", (req, res) => {
   try {
-    const id = saveProperty(readPropertyForm(req));
+    const id = saveProperty(readPropertyForm(req), undefined, hostOf(res).id);
     res.redirect(`/admin/property/${id}`);
   } catch (e) {
     res.status(400).send(page("Error", `<p class="error">Could not save: ${esc((e as Error).message)}. The link name may already be in use.</p><p><a href="javascript:history.back()">Back</a></p>`));
@@ -137,7 +201,7 @@ admin.post("/admin/property", (req, res) => {
 
 admin.post("/admin/property/:id", (req, res) => {
   const id = Number(req.params.id);
-  if (!getProperty(id)) return res.status(404).send("Not found");
+  if (!own(res, id)) return;
   try {
     saveProperty(readPropertyForm(req), id);
     res.redirect(`/admin/property/${id}?saved=1`);
@@ -147,8 +211,8 @@ admin.post("/admin/property/:id", (req, res) => {
 });
 
 admin.get("/admin/property/:id", async (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   const stays = listStays(p.id);
   const manuals = listManuals(p.id);
   const guestUrl = `${baseUrl(req)}/g/${p.slug}`;
@@ -189,15 +253,15 @@ ${propertyForm(p, `/admin/property/${p.id}`)}
 
 // --- stays ---
 admin.post("/admin/property/:id/sync", async (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   await syncProperty(p);
   res.redirect(`/admin/property/${p.id}`);
 });
 
 admin.post("/admin/property/:id/stays", (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   const checkIn = String(req.body?.check_in || "");
   const checkOut = String(req.body?.check_out || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(checkIn) || !/^\d{4}-\d{2}-\d{2}$/.test(checkOut) || checkOut < checkIn) {
@@ -212,14 +276,16 @@ admin.post("/admin/property/:id/stays", (req, res) => {
 admin.post("/admin/stays/:id/revoke", (req, res) => {
   const s = getStay(Number(req.params.id));
   if (!s) return res.status(404).send("Not found");
+  if (!own(res, s.property_id)) return;
   db.prepare("UPDATE stays SET revoked = 1 WHERE id = ?").run(s.id);
   res.redirect(`/admin/property/${s.property_id}`);
 });
 
 admin.get("/admin/stays/:id", async (req, res) => {
   const s = getStay(Number(req.params.id));
-  const p = s ? getProperty(s.property_id) : undefined;
-  if (!s || !p) return res.status(404).send("Not found");
+  if (!s) return res.status(404).send("Not found");
+  const p = own(res, s.property_id);
+  if (!p) return;
   const base = baseUrl(req);
   const magic = `${base}/g/${p.slug}?code=${s.code}`;
   const mcpUrl = `${base}/mcp/${s.code}`;
@@ -244,8 +310,8 @@ admin.get("/admin/stays/:id", async (req, res) => {
 
 // --- manuals ---
 admin.post("/admin/property/:id/manuals", upload.single("file"), (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   const file = req.file;
   let type = file?.mimetype || "";
   if (file && /\.md$/i.test(file.originalname)) type = "text/markdown";
@@ -260,14 +326,15 @@ admin.post("/admin/property/:id/manuals", upload.single("file"), (req, res) => {
 admin.post("/admin/manuals/:id/delete", (req, res) => {
   const row = db.prepare("SELECT property_id FROM manuals WHERE id = ?").get(Number(req.params.id)) as { property_id: number } | undefined;
   if (!row) return res.status(404).send("Not found");
+  if (!own(res, row.property_id)) return;
   db.prepare("DELETE FROM manuals WHERE id = ?").run(Number(req.params.id));
   res.redirect(`/admin/property/${row.property_id}`);
 });
 
 // --- printable QR card ---
 admin.get("/admin/property/:id/card", async (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   const url = `${baseUrl(req)}/g/${p.slug}`;
   const svg = await QRCode.toString(url, { type: "svg", margin: 1 });
   res.send(`<!doctype html><html><head><meta charset="utf-8"><title>QR card · ${esc(p.name)}</title><link rel="stylesheet" href="/static/card.css"></head>
@@ -279,8 +346,8 @@ admin.get("/admin/property/:id/card", async (req, res) => {
 
 // --- conversations ---
 admin.get("/admin/property/:id/conversations", (req, res) => {
-  const p = getProperty(Number(req.params.id));
-  if (!p) return res.status(404).send("Not found");
+  const p = own(res, Number(req.params.id));
+  if (!p) return;
   const rows = db
     .prepare(`SELECT c.id, c.updated_at, c.messages, s.guest_label FROM conversations c LEFT JOIN stays s ON s.id = c.stay_id
               WHERE c.property_id = ? AND c.messages != '[]' ORDER BY c.updated_at DESC LIMIT 30`)
